@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Neon Pong | Retro Modern</title>
+    <link rel="stylesheet" href="style.css">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700&family=JetBrains+Mono:wght@500&display=swap" rel="stylesheet">
+</head>
+<body>
+    <div id="app">
+        <header>
+            <div class="logo">NEON<span>PONG</span></div>
+            <div class="controls">
+                <button id="mute-btn" class="icon-btn">🔊</button>
+            </div>
+        </header>
+
+        <main id="game-container">
+            <div id="menu-overlay" class="overlay">
+                <div class="card">
+                    <h1>NEON PONG</h1>
+                    <div class="menu-grid">
+                        <button class="primary" onclick="game.start(1)">1 PLAYER</button>
+                        <button onclick="game.start(2)">2 PLAYERS</button>
+                    </div>
+                </div>
+            </div>
+
+            <div id="scoreboard" style="display: none;">
+                <div class="score" id="score-p1">0</div>
+                <div class="score" id="score-p2">0</div>
+            </div>
+
+            <canvas id="pong-canvas"></canvas>
+
+            <div id="victory-overlay" class="overlay" style="display: none;">
+                <div class="card victory-screen">
+                    <h2 id="winner-text">PLAYER 1 WINS!</h2>
+                    <div class="menu-grid">
+                        <button class="primary" onclick="game.replay()">PLAY AGAIN</button>
+                        <button onclick="location.reload()">MAIN MENU</button>
+                    </div>
+                </div>
+            </div>
+
+            <script>
+const canvas = document.getElementById('pong-canvas');
+const ctx = canvas.getContext('2d');
+const muteBtn = document.getElementById('mute-btn');
+
+// Audio Engine (Web Audio API)
+class SoundEngine {
+    constructor() {
+        this.ctx = null;
+        this.muted = false;
+    }
+    init() { if (!this.ctx) this.ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+    play(freq, type, duration, vol = 0.1) {
+        if (this.muted || !this.ctx) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = type;
+        osc.frequency.setValueAtTime(freq, this.ctx.currentTime);
+        gain.gain.setValueAtTime(vol, this.ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.01, this.ctx.currentTime + duration);
+        osc.connect(gain);
+        gain.connect(this.ctx.destination);
+        osc.start();
+        osc.stop(this.ctx.currentTime + duration);
+    }
+    paddle() { this.play(200, 'sine', 0.1); }
+    wall() { this.play(150, 'square', 0.1, 0.05); }
+    score() { this.play(400, 'triangle', 0.3); }
+}
+
+const audio = new SoundEngine();
+muteBtn.onclick = () => { audio.muted = !audio.muted; muteBtn.innerText = audio.muted ? '🔇' : '🔊'; };
+
+// Game Constants & State
+const CONFIG = {
+    width: 800, height: 500,
+    paddleWidth: 12, paddleHeight: 90,
+    ballSize: 8, ballSpeedStart: 5,
+    maxScore: 11, aiLevels: { easy: 0.4, medium: 0.6, impossible: 0.9 }
+};
+
+class Game {
+    constructor() {
+        this.canvas = canvas;
+        this.ctx = ctx;
+        this.canvas.width = CONFIG.width;
+        this.canvas.height = CONFIG.height;
+        this.mode = null; // 1 or 2 players
+        this.difficulty = 'medium';
+        this.running = false;
+        this.paused = false;
+        this.p1 = { x: 20, y: 215, score: 0 };
+        this.p2 = { x: 768, y: 215, score: 0 };
+        this.ball = { x: 400, y: 250, dx: 5, dy: 5, speed: CONFIG.ballSpeedStart };
+        this.keys = {};
+        this.mouseY = 0;
+
+        window.addEventListener('keydown', e => { this.keys[e.code] = true; if(e.code === 'Space') this.togglePause(); });
+        window.addEventListener('keyup', e => this.keys[e.code] = false);
+        canvas.addEventListener('mousemove', e => {
+            const rect = canvas.getBoundingClientRect();
+            this.mouseY = (e.clientY - rect.top) * (CONFIG.height / rect.height);
+        });
+        canvas.addEventListener('touchmove', e => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            this.mouseY = (e.touches[0].clientY - rect.top) * (CONFIG.height / rect.height);
+        }, { passive: false });
+    }
+
+    start(mode) {
+        audio.init();
+        this.mode = mode;
+        document.getElementById('menu-overlay').style.display = 'none';
+        document.getElementById('scoreboard').style.display = 'flex';
+        this.resetBall();
+        this.running = true;
+        this.loop();
+    }
+
+    replay() {
+        this.p1.score = 0; this.p2.score = 0;
+        this.updateScoreboard();
+        document.getElementById('victory-overlay').style.display = 'none';
+        this.resetBall();
+        this.running = true;
+    }
+
+    togglePause() { if (this.running) this.paused = !this.paused; }
+
+    resetBall() {
+        this.ball.x = CONFIG.width / 2;
+        this.ball.y = CONFIG.height / 2;
+        this.ball.speed = CONFIG.ballSpeedStart;
+        const angle = (Math.random() * Math.PI/4) - Math.PI/8; // +/- 22.5 deg
+        const dir = Math.random() > 0.5 ? 1 : -1;
+        this.ball.dx = dir * Math.cos(angle) * this.ball.speed;
+        this.ball.dy = Math.sin(angle) * this.ball.speed;
+    }
+
+    updateScoreboard() {
+        document.getElementById('score-p1').innerText = this.p1.score;
+        document.getElementById('score-p2').innerText = this.p2.score;
+    }
+
+    update() {
+        if (!this.running || this.paused) return;
+
+        // Paddle Movement (P1: W/S or Mouse)
+        const p1Speed = 8;
+        if (this.keys['KeyW']) this.p1.y -= p1Speed;
+        if (this.keys['KeyS']) this.p1.y += p1Speed;
+        // Mouse/Touch support for P1
+        this.p1.y = this.mouseY - CONFIG.paddleHeight / 2;
+
+        // Paddle Movement (P2: Up/Down)
+        if (this.mode === 2) {
+            const p2Speed = 8;
+            if (this.keys['ArrowUp']) this.p2.y -= p2Speed;
+            if (this.keys['ArrowDown']) this.p2.y += p2Speed;
+        } else {
+            // AI Logic
+            const aiTarget = this.p2.y + CONFIG.paddleHeight / 2;
+            const diff = this.ball.y - aiTarget;
+            const lerp = this.difficulty === 'impossible' ? 0.15 : (this.difficulty === 'medium' ? 0.08 : 0.04);
+            this.p2.y += diff * lerp;
+        }
+
+        // Constrain paddles
+        [this.p1, this.p2].forEach(p => {
+            if (p.y < 0) p.y = 0;
+            if (p.y > CONFIG.height - CONFIG.paddleHeight) p.y = CONFIG.height - CONFIG.paddleHeight;
+        });
+
+        // Ball Physics
+        this.ball.x += this.ball.dx;
+        this.ball.y += this.ball.dy;
+
+        // Wall Collisions (Top/Bottom)
+        if (this.ball.y <= 0 || this.ball.y >= CONFIG.height - CONFIG.ballSize) {
+            this.ball.dy *= -1;
+            audio.wall();
+        }
+
+        // Paddle Collisions
+        const checkPaddle = (p) => {
+            return this.ball.x < p.x + CONFIG.paddleWidth &&
+                   this.ball.x + CONFIG.ballSize > p.x &&
+                   this.ball.y < p.y + CONFIG.paddleHeight &&
+                   this.ball.y + CONFIG.ballSize > p.y;
+        };
+
+        if (checkPaddle(this.p1)) {
+            this.handleHit(this.p1);
+        } else if (checkPaddle(this.p2)) {
+            this.handleHit(this.p2, true);
+        }
+
+        // Scoring
+        if (this.ball.x < 0) {
+            this.p2.score++;
+            this.endRound('PLAYER 2');
+        } else if (this.ball.x > CONFIG.width) {
+            this.p1.score++;
+            this.endRound('PLAYER 1');
+        }
+    }
+
+    handleHit(paddle, isP2 = false) {
+        // Angle deflection based on hit position
+        const relativeIntersectY = (paddle.y + CONFIG.paddleHeight / 2) - this.ball.y;
+        const normalizedIntersectY = relativeIntersectY / (CONFIG.paddleHeight / 2);
+        const bounceAngle = normalizedIntersectY * Math.PI / 4; // Max 45 deg
+
+        this.ball.dy = -Math.sin(bounceAngle) * this.ball.speed;
+        this.ball.dx = (isP2 ? -1 : 1) * Math.cos(bounceAngle) * this.ball.speed;
+        
+        // Acceleration
+        this.ball.speed += 0.2;
+        audio.paddle();
+    }
+
+    endRound(winnerName) {
+        audio.score();
+        this.updateScoreboard();
+        if (this.p1.score >= CONFIG.maxScore || this.p2.score >= CONFIG.maxScore) {
+            this.running = false;
+            document.getElementById('victory-overlay').style.display = 'flex';
+            document.getElementById('winner-text').innerText = `${winnerName} WINS!`;
+        } else {
+            this.resetBall();
+        }
+    }
+
+    draw() {
+        // Clear
+        ctx.fillStyle = '#0a0a0c';
+        ctx.fillRect(0, 0, CONFIG.width, CONFIG.height);
+
+        // Center Line (Dashed)
+        ctx.setLineDash([10, 15]);
+        ctx.strokeStyle = 'rgba(255,255,255,0.1)';
+        ctx.beginPath();
+        ctx.moveTo(CONFIG.width / 2, 0);
+        ctx.lineTo(CONFIG.width / 2, CONFIG.height);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        // Paddles (Neon Glow)
+        const drawPaddle = (p, color) => {
+            ctx.shadowBlur = 15;
+            ctx.shadowColor = color;
+            ctx.fillStyle = color;
+            ctx.fillRect(p.x, p.y, CONFIG.paddleWidth, CONFIG.paddleHeight);
+            ctx.shadowBlur = 0;
+        };
+
+        drawPaddle(this.p1, '#00f2ff'); // Cyan
+        drawPaddle(this.p2, '#ff007a'); // Pink/Magenta
+
+        // Ball (Neon Glow)
+        ctx.shadowBlur = 10;
+        ctx.shadowColor = '#fff';
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(this.ball.x, this.ball.y, CONFIG.ballSize, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+    }
+
+    loop() {
+        if (!this.running) return;
+        this.update();
+        this.draw();
+        requestAnimationFrame(() => this.loop());
+    }
+}
+
+const game = new Game();
+            </script>
+        </main>
+
+        <footer>
+            <p>&copy; 2026 Neon Pong. Built for the future.</p>
+        </footer>
+    </div>
+</body>
+</html>
+        </main>
+
+        <footer>
+            <p>&copy; 2026 Neon Pong. Built for the future.</p>
+        </footer>
+    </div>
+</body>
+</html>
